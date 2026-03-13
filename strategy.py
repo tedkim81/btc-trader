@@ -49,10 +49,10 @@ class BaseStrategy:
 
 class RSIMACDStrategy(BaseStrategy):
     """
-    매수 조건 (모두 충족 시):
-      1. RSI < RSI_OVERSOLD (35) — 과매도 구간
-      2. MACD 히스토그램이 음수 → 양수로 전환 (모멘텀 반전)
-      3. 현재가 > MA_SHORT 또는 MA_SHORT > MA_LONG (추세 확인)
+    매수 조건 (RSI 단독 또는 복합):
+      1. RSI < RSI_OVERSOLD (45) — 과매도 구간 (단독 매수 가능)
+      2. MACD 히스토그램이 음수 → 양수로 전환 (모멘텀 반전, 신뢰도 가산)
+      3. 현재가 > MA_SHORT (추세 확인, 신뢰도 가산)
 
     매도 조건 (하나라도 충족 시):
       1. RSI > RSI_OVERBOUGHT (65) — 과매수 구간
@@ -120,8 +120,8 @@ class RSIMACDStrategy(BaseStrategy):
             sell_conditions.append(f"가격<MA{config.MA_SHORT} & RSI>{50}")
 
         # ── 시그널 결정 ──────────────────────────
-        # 매수: 조건 1(RSI 과매도) + 조건 2 또는 3 중 하나 이상
-        if rsi_val <= config.RSI_OVERSOLD and len(buy_conditions) >= 2:
+        # 매수: RSI 과매도 단독으로도 매수 가능 (조건 많을수록 신뢰도 상승)
+        if rsi_val <= config.RSI_OVERSOLD and len(buy_conditions) >= 1:
             confidence = min(len(buy_conditions) / 3.0, 1.0)
             return TradeSignal(
                 signal=Signal.BUY,
