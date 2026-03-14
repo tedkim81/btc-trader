@@ -29,6 +29,8 @@ class RiskManager:
     def __init__(self):
         # 최근 1시간 거래 타임스탬프 추적
         self._trade_times: deque = deque()
+        # 트레일링 스탑용 고점 추적
+        self._peak_price: Optional[float] = None
 
     # ─────────────────────────────────────────
     # 내부 유틸
@@ -125,7 +127,7 @@ class RiskManager:
         )
 
     # ─────────────────────────────────────────
-    # 손절/익절 체크
+    # 손절/익절 체크 (트레일링 스탑 포함)
     # ─────────────────────────────────────────
     def check_stop_take(
         self,
@@ -134,16 +136,54 @@ class RiskManager:
     ) -> tuple[bool, str]:
         """
         Returns: (should_exit, reason)
+
+        체크 순서:
+          1. 손절 (고정 -3%)
+          2. 익절 (고정 +2.5%)
+          3. 트레일링 스탑 (고점 대비 -2%, 수익 구간에서만 발동)
         """
         pnl_ratio = (current_price - entry_price) / entry_price
 
+        # 1. 손절 (고정)
         if pnl_ratio <= config.STOP_LOSS_RATIO:
+            self._peak_price = None
             return True, f"손절 {pnl_ratio*100:.2f}% (기준: {config.STOP_LOSS_RATIO*100:.0f}%)"
 
+        # 2. 익절 (고정)
         if pnl_ratio >= config.TAKE_PROFIT_RATIO:
+            self._peak_price = None
             return True, f"익절 +{pnl_ratio*100:.2f}% (기준: +{config.TAKE_PROFIT_RATIO*100:.0f}%)"
 
-        return False, f"보유 중 ({pnl_ratio*100:+.2f}%)"
+        # 3. 트레일링 스탑
+        #    활성화 조건: 고점이 진입가 대비 trailing_ratio 이상 올라간 적 있을 때
+        #    발동 조건:   현재가가 고점 대비 trailing_ratio 이상 하락
+        trailing_ratio = getattr(config, "TRAILING_STOP_RATIO", 0.02)
+
+        # 고점 갱신 (수익 구간이면 항상 갱신)
+        if pnl_ratio > 0:
+            if self._peak_price is None or current_price > self._peak_price:
+                self._peak_price = current_price
+                log.debug(f"트레일링 고점 갱신: {self._peak_price:,.0f}원")
+
+        # 트레일링 스탑 발동 체크
+        # 고점이 진입가 대비 trailing_ratio 이상 올라간 적 있어야 활성화
+        if self._peak_price and self._peak_price >= entry_price * (1 + trailing_ratio):
+            drop_from_peak = (current_price - self._peak_price) / self._peak_price
+            if drop_from_peak <= -trailing_ratio:
+                peak_snapshot = self._peak_price
+                self._peak_price = None
+                return True, (
+                    f"트레일링 스탑 발동 "
+                    f"(고점 {peak_snapshot:,.0f}원 대비 {drop_from_peak*100:.2f}%, "
+                    f"기준: -{trailing_ratio*100:.0f}%)"
+                )
+
+        peak_str = f" | 트레일링 고점: {self._peak_price:,.0f}원" if self._peak_price else ""
+        return False, f"보유 중 ({pnl_ratio*100:+.2f}%){peak_str}"
+
+    def reset_trailing(self):
+        """포지션 청산 후 트레일링 스탑 상태 초기화"""
+        self._peak_price = None
 
     # ─────────────────────────────────────────
     # 거래 기록 (호출 후 반드시 실행)
