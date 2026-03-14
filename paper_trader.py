@@ -7,6 +7,7 @@ paper_trader.py — 페이퍼 트레이딩 엔진
 
 import csv
 import os
+import shutil
 from datetime import datetime
 from dataclasses import dataclass, field
 from typing import Optional
@@ -19,6 +20,7 @@ from logger import get_logger
 log = get_logger("paper_trader")
 
 os.makedirs("logs", exist_ok=True)
+os.makedirs("logs/archive", exist_ok=True)
 
 
 @dataclass
@@ -45,33 +47,63 @@ class TradeRecord:
     balance_krw: float
     balance_btc: float
     total_value: float
+    session_id:  str = ""  # 세션 구분용
 
 
 class PaperTrader:
-    def __init__(self):
+    def __init__(self, strategy_name: str = "default", log_trades: bool = True):
+        self.strategy_name = strategy_name
         self.krw_balance: float = config.PAPER_INITIAL_BALANCE
         self.btc_volume:  float = 0.0
         self.position:    Optional[Position] = None
         self.risk_manager = RiskManager()
         self.trade_history: list[TradeRecord] = []
+        self.session_id: str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self._log_trades = log_trades
 
-        # CSV 초기화
-        if not os.path.exists(config.TRADE_LOG_FILE):
+        trade_file = config.TRADE_LOG_FILE
+        if strategy_name != "default":
+            base, ext = os.path.splitext(trade_file)
+            trade_file = f"{base}_{strategy_name}{ext}"
+        self._trade_log_file = trade_file
+
+        if log_trades:
+            self._archive_previous_trades()
             self._init_csv()
 
-        log.info(f"페이퍼 트레이딩 시작 — 초기 잔고: {self.krw_balance:,.0f} KRW")
+        log.info(f"페이퍼 트레이더[{strategy_name}] 시작 — 초기 잔고: {self.krw_balance:,.0f} KRW")
+
+    def _archive_previous_trades(self):
+        """이전 세션의 trades CSV를 타임스탬프 붙여 아카이브"""
+        if os.path.exists(self._trade_log_file):
+            with open(self._trade_log_file, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+            if len(lines) <= 1:
+                os.remove(self._trade_log_file)
+                return
+
+            try:
+                first_trade_ts = lines[1].split(",")[0].replace(" ", "_").replace(":", "")[:15]
+            except Exception:
+                first_trade_ts = "unknown"
+
+            archive_name = f"logs/archive/trades_{self.strategy_name}_{first_trade_ts}.csv"
+            shutil.move(self._trade_log_file, archive_name)
+            log.info(f"[{self.strategy_name}] 이전 거래 아카이브: {archive_name}")
 
     def _init_csv(self):
-        with open(config.TRADE_LOG_FILE, "w", newline="", encoding="utf-8") as f:
+        with open(self._trade_log_file, "w", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow([
                 "timestamp", "action", "price", "volume", "krw_amount",
                 "fee", "pnl", "pnl_pct", "reason",
-                "balance_krw", "balance_btc", "total_value"
+                "balance_krw", "balance_btc", "total_value", "session_id"
             ])
 
     def _append_csv(self, record: TradeRecord):
-        with open(config.TRADE_LOG_FILE, "a", newline="", encoding="utf-8") as f:
+        if not self._log_trades:
+            return
+        with open(self._trade_log_file, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             writer.writerow([
                 record.timestamp, record.action,
@@ -80,7 +112,7 @@ class PaperTrader:
                 f"{record.pnl:.0f}", f"{record.pnl_pct:.2f}",
                 record.reason,
                 f"{record.balance_krw:.0f}", f"{record.balance_btc:.8f}",
-                f"{record.total_value:.0f}"
+                f"{record.total_value:.0f}", record.session_id
             ])
 
     # ─────────────────────────────────────────
@@ -158,7 +190,8 @@ class PaperTrader:
             reason=signal.reason,
             balance_krw=self.krw_balance,
             balance_btc=self.btc_volume,
-            total_value=self.total_value(price)
+            total_value=self.total_value(price),
+            session_id=self.session_id,
         )
         self.trade_history.append(record)
         self._append_csv(record)
@@ -204,6 +237,7 @@ class PaperTrader:
         if self.btc_volume < 1e-8:
             self.btc_volume = 0.0
             self.position   = None
+            self.risk_manager.reset_trailing()
 
         self.risk_manager.record_trade()
 
@@ -219,7 +253,8 @@ class PaperTrader:
             reason=reason,
             balance_krw=self.krw_balance,
             balance_btc=self.btc_volume,
-            total_value=self.total_value(price)
+            total_value=self.total_value(price),
+            session_id=self.session_id,
         )
         self.trade_history.append(record)
         self._append_csv(record)

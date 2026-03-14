@@ -72,7 +72,33 @@ def log_portfolio_status(status: dict):
     log.info("\n" + format_portfolio_status(status))
 
 
-def save_daily_report(status: dict, trades: list):
+def format_strategy_comparison(all_statuses: dict, active_name: str) -> str:
+    """전략별 성과 비교 테이블"""
+    rows = []
+    for name, st in all_statuses.items():
+        marker = " *" if name == active_name else ""
+        rows.append([
+            name + marker,
+            f"{st['total_pnl']:+,.0f}",
+            f"{st['total_pnl_pct']:+.2f}%",
+            st["trade_count"],
+            f"{st['position_ratio']:.0f}%",
+            f"{st['total_value']:,.0f}",
+        ])
+    rows.sort(key=lambda r: float(r[2].replace("%", "").replace("+", "").replace(",", "")), reverse=True)
+    header = ["전략", "손익(원)", "수익률", "거래수", "포지션", "평가금"]
+    return tabulate(rows, headers=header, tablefmt="simple", stralign="right")
+
+
+def log_strategy_comparison(all_statuses: dict, active_name: str):
+    """전략 비교를 logger로 기록"""
+    log.info(
+        "\n━━━ 전략 성과 비교 (* = 활성 전략) ━━━\n"
+        + format_strategy_comparison(all_statuses, active_name)
+    )
+
+
+def save_daily_report(status: dict, trades: list, all_statuses: dict = None, active_name: str = None):
     """일일 리포트를 파일로 저장"""
     today    = datetime.now().strftime("%Y-%m-%d")
     filepath = os.path.join(config.REPORT_DIR, f"report_{today}.txt")
@@ -97,6 +123,12 @@ def save_daily_report(status: dict, trades: list):
             f"{t.volume:.6f} BTC @ {t.price:,.0f}원{pnl_str}"
         )
         lines.append(f"   사유: {t.reason}")
+
+    if all_statuses and active_name:
+        lines.append("")
+        lines.append("전략 비교:")
+        lines.append("-" * 50)
+        lines.append(format_strategy_comparison(all_statuses, active_name))
 
     content = "\n".join(lines)
     with open(filepath, "w", encoding="utf-8") as f:
